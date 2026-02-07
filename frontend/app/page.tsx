@@ -100,12 +100,11 @@ export default function Dashboard() {
   const [analysisHistory, setAnalysisHistory] = useState<AnalysisResult[]>([]);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [sipCount, setSipCount] = useState(0);
-  const [showHydrationPopup, setShowHydrationPopup] = useState(false);
 
   // ---- Refs that hold interval IDs so we can clear them later ----
   const countdownRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const analysisRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const hydrationRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const statusPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   // We store stopSession in a ref so the countdown callback always has
   // the latest version (avoids stale closure problems).
@@ -117,10 +116,10 @@ export default function Dashboard() {
   const clearAllIntervals = useCallback(() => {
     if (countdownRef.current) clearInterval(countdownRef.current);
     if (analysisRef.current) clearInterval(analysisRef.current);
-    if (hydrationRef.current) clearInterval(hydrationRef.current);
+    if (statusPollRef.current) clearInterval(statusPollRef.current);
     countdownRef.current = null;
     analysisRef.current = null;
-    hydrationRef.current = null;
+    statusPollRef.current = null;
   }, []);
 
   // ------------------------------------------------------------------
@@ -161,7 +160,6 @@ export default function Dashboard() {
   // ------------------------------------------------------------------
   const stopSession = useCallback(() => {
     clearAllIntervals();
-    setShowHydrationPopup(false);
     setPhase("summary");
 
     // Tell the backend the session is over (fire-and-forget)
@@ -215,7 +213,6 @@ export default function Dashboard() {
     setSecondsLeft(totalSeconds);
     setAnalysisHistory([]);
     setSipCount(0);
-    setShowHydrationPopup(false);
     setPhase("active");
 
     // 3. Start the countdown timer (ticks every second)
@@ -236,22 +233,27 @@ export default function Dashboard() {
       runAnalysis();
     }, screenshotFreq * 60 * 1000);
 
-    // 5. Start the hydration reminder interval
-    hydrationRef.current = setInterval(() => {
-      setShowHydrationPopup(true);
-    }, hydrationInterval * 60 * 1000);
+    // 5. Poll backend status every 10 seconds to keep sipCount in sync.
+    //    Hydration is handled entirely by the backend -- it launches a
+    //    webcam-based sip detector (using NPU) when the hydration interval
+    //    elapses.  The desktop user sees a CV2 window, not a browser popup.
+    statusPollRef.current = setInterval(async () => {
+      try {
+        const res = await fetch(`${API_BASE}/session/status`);
+        if (res.ok) {
+          const data = await res.json();
+          setSipCount(data.sip_count ?? 0);
+        }
+      } catch {
+        // Ignore network errors during polling
+      }
+    }, 10_000);
   };
 
   // ------------------------------------------------------------------
-  // Dismiss Hydration Popup
+  // Hydration is now handled by the backend (webcam sip detector on NPU).
+  // The frontend no longer manages its own hydration popup.
   // ------------------------------------------------------------------
-  const dismissHydration = async () => {
-    setShowHydrationPopup(false);
-    setSipCount((prev) => prev + 1);
-
-    // Record the sip on the backend
-    fetch(`${API_BASE}/hydration/dismiss`, { method: "POST" }).catch(() => {});
-  };
 
   // ------------------------------------------------------------------
   // Reset back to the setup screen
@@ -261,7 +263,6 @@ export default function Dashboard() {
     setPhase("setup");
     setAnalysisHistory([]);
     setSipCount(0);
-    setShowHydrationPopup(false);
     setExpandedSession(null);
 
     // Refresh history so the session we just completed appears in the list
@@ -618,29 +619,8 @@ export default function Dashboard() {
 
     return (
       <main className="min-h-screen bg-slate-950 text-slate-200 p-6">
-        {/* ---- Hydration Popup Overlay ---- */}
-        {showHydrationPopup && (
-          <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-            <div className="bg-slate-900 border border-cyan-500/30 rounded-2xl p-8 max-w-sm w-full text-center shadow-2xl shadow-cyan-500/10">
-              <Droplets
-                size={64}
-                className="text-cyan-400 mx-auto mb-4 animate-bounce"
-              />
-              <h2 className="text-2xl font-bold text-cyan-300 mb-2">
-                Time to Hydrate!
-              </h2>
-              <p className="text-slate-400 mb-6">
-                Take a sip of water to stay focused and healthy.
-              </p>
-              <button
-                onClick={dismissHydration}
-                className="w-full py-3 rounded-xl font-semibold bg-cyan-600 hover:bg-cyan-500 text-white transition-all active:scale-[0.98]"
-              >
-                I Took a Sip
-              </button>
-            </div>
-          </div>
-        )}
+        {/* Hydration is handled by the backend's webcam sip detector (NPU).
+            No browser popup needed -- the CV2 window pops up on the desktop. */}
 
         <div className="max-w-4xl mx-auto">
           {/* ---- Top Bar ---- */}

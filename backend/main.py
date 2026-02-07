@@ -5,7 +5,7 @@
 # It handles:
 #   1. Session lifecycle (start / stop / status) via HTTP *and* Socket.IO
 #   2. Screenshot analysis via Ollama (productivity check)
-#   3. Hydration tracking (sip counter)
+#   3. Hydration enforcement (webcam-based sip detection via YOLO on NPU)
 #   4. Real-time communication with a mobile app over Socket.IO
 #
 # HOW IT WORKS:
@@ -31,11 +31,27 @@ from PIL import Image
 import pyautogui
 import socketio
 import asyncio
+import logging
 import ollama
+import subprocess
 import json
 import time
+import sys
 import re
 import io
+
+# ---------------------------------------------------------------------------
+# Logger -- We create our own handler that writes directly to stderr.
+# This guarantees output appears in the terminal even when uvicorn runs
+# with --reload (which swallows stdout from print() calls).
+# ---------------------------------------------------------------------------
+logger = logging.getLogger("vitalsync")
+logger.setLevel(logging.DEBUG)
+if not logger.handlers:
+    _handler = logging.StreamHandler(sys.stderr)
+    _handler.setLevel(logging.DEBUG)
+    _handler.setFormatter(logging.Formatter("%(levelname)s:     %(message)s"))
+    logger.addHandler(_handler)
 
 
 # ---------------------------------------------------------------------------
@@ -63,6 +79,12 @@ app = FastAPI()
 # This is why both can share the same port.
 # ---------------------------------------------------------------------------
 combined_app = socketio.ASGIApp(sio, other_asgi_app=app)
+
+
+@app.on_event("startup")
+async def _on_startup():
+    """Log a confirmation message when the server is ready."""
+    logger.info("VitalSync backend is ready. Logging is working.")
 
 
 # ---------------------------------------------------------------------------
@@ -134,6 +156,41 @@ _background_tasks: dict[str, asyncio.Task | None] = {
     "hydration": None,
 }
 
+# ---------------------------------------------------------------------------
+# Sip detector subprocess
+# ---------------------------------------------------------------------------
+# The YOLO sip detector runs as a SEPARATE PROCESS (not a thread) because
+# the Qualcomm QNN execution provider only works correctly in a standalone
+# Python process -- it fails silently inside uvicorn's worker process.
+#
+# We keep a reference to the running subprocess so we can kill it when
+# the session ends.
+# ---------------------------------------------------------------------------
+_sip_process: subprocess.Popen | None = None
+
+# Path to the sip detection script.
+# We use app.py directly because it is the proven-working script that
+# loads the YOLO model on the NPU via QNNExecutionProvider.
+# The --hydration flag puts it in hydration-check mode.
+_SIP_CHECK_SCRIPT = str(Path(__file__).parent.parent / "app.py")
+
+# Path to the Python executable inside the virtual environment.
+# IMPORTANT: We cannot use sys.executable because when uvicorn runs
+# with --reload, the worker process uses the base Python interpreter
+# (not the venv one), and the base Python does not have onnxruntime-qnn.
+# By explicitly pointing to the venv Python, the sip detector subprocess
+# always has access to the correct packages.
+_PROJECT_ROOT = Path(__file__).parent.parent
+_VENV_PYTHON = str(_PROJECT_ROOT / ".venv" / "Scripts" / "python.exe")
+if not Path(_VENV_PYTHON).exists():
+    # Fallback: if the venv path doesn't exist, use whatever Python
+    # is currently running (works when NOT using --reload).
+    _VENV_PYTHON = sys.executable
+    logger.warning(
+        f"[Config] Venv python not found at expected path, "
+        f"falling back to sys.executable: {_VENV_PYTHON}"
+    )
+
 
 # ---------------------------------------------------------------------------
 # Session history persistence (unchanged from before)
@@ -192,7 +249,7 @@ def save_current_session() -> dict:
     history.insert(0, summary)
     save_history(history)
 
-    print(f"[History] Session saved. Total sessions on file: {len(history)}")
+    logger.info(f"[History] Session saved. Total sessions on file: {len(history)}")
     return summary
 
 
@@ -250,7 +307,7 @@ def _blocking_screenshot_and_inference() -> dict:
     screenshot.save(buffer, format="JPEG", quality=70)
     image_bytes = buffer.getvalue()
 
-    print(
+    logger.info(
         f"[Analysis] Screenshot: {base_width}x{new_height}, "
         f"payload: {len(image_bytes) / 1024:.1f} KB"
     )
@@ -269,10 +326,10 @@ def _blocking_screenshot_and_inference() -> dict:
 
     full_text = response["message"]["content"]
 
-    print("=" * 60)
-    print("RAW MODEL OUTPUT:")
-    print(full_text)
-    print("=" * 60)
+    logger.info("=" * 60)
+    logger.info("RAW MODEL OUTPUT:")
+    logger.info(full_text)
+    logger.info("=" * 60)
 
     # ------------------------------------------------------------------
     # Step 4: Parse the response
@@ -316,7 +373,7 @@ def _blocking_screenshot_and_inference() -> dict:
         "timestamp": datetime.now().strftime("%H:%M:%S"),
     }
 
-    print(f"[Analysis] VERDICT: {verdict} | REASON: {reason}")
+    logger.info(f"[Analysis] VERDICT: {verdict} | REASON: {reason}")
     return result
 
 
@@ -344,7 +401,7 @@ async def run_analysis() -> dict | None:
         return result
 
     except Exception as e:
-        print(f"[Analysis] Error: {e}")
+        logger.error(f"[Analysis] Error: {e}")
         await sio.emit("analysis_error", {"error": str(e)})
         return None
 
@@ -370,7 +427,7 @@ async def timer_loop():
     Runs every second.  Calculates seconds_left and emits "timer_tick"
     to all connected clients.  When time is up, it auto-stops the session.
     """
-    print("[Timer] Background timer started")
+    logger.info("[Timer] Background timer started")
     try:
         while session_state["active"]:
             elapsed = time.time() - session_state["start_time"]
@@ -380,13 +437,13 @@ async def timer_loop():
             await sio.emit("timer_tick", {"seconds_left": seconds_left})
 
             if seconds_left <= 0:
-                print("[Timer] Time is up -- auto-stopping session")
+                logger.info("[Timer] Time is up -- auto-stopping session")
                 await _stop_session_internal()
                 break
 
             await asyncio.sleep(1)
     except asyncio.CancelledError:
-        print("[Timer] Background timer cancelled")
+        logger.info("[Timer] Background timer cancelled")
 
 
 async def analysis_loop():
@@ -394,7 +451,7 @@ async def analysis_loop():
     Runs the AI screenshot analysis at the configured interval.
     The first check fires immediately, then repeats every N minutes.
     """
-    print("[Analysis] Background analysis loop started")
+    logger.info("[Analysis] Background analysis loop started")
     try:
         while session_state["active"]:
             # Tell clients we are about to take a screenshot
@@ -408,14 +465,27 @@ async def analysis_loop():
                 session_state["screenshot_freq_minutes"] * 60
             )
     except asyncio.CancelledError:
-        print("[Analysis] Background analysis loop cancelled")
+        logger.info("[Analysis] Background analysis loop cancelled")
 
 
 async def hydration_loop():
     """
-    Sends a hydration reminder to all clients at the configured interval.
+    Runs every hydration_interval_minutes.  When the timer fires:
+
+      1. Notify all clients (mobile shows a "take a sip" screen).
+      2. Launch the sip detector as a SEPARATE PROCESS.
+         This is critical because the QNN (NPU) execution provider only
+         works correctly in a standalone Python process -- it fails
+         silently inside uvicorn's worker.
+      3. When the subprocess exits with code 0 (sip detected) or 1
+         (timeout), update the sip count and tell all clients.
+
+    The YOLO model runs via ONNX Runtime with the QNN Execution Provider
+    in the subprocess, so you will see an NPU spike in Task Manager.
     """
-    print("[Hydration] Background hydration loop started")
+    global _sip_process
+
+    logger.info("[Hydration] Background hydration loop started")
     try:
         while session_state["active"]:
             # Wait first, then remind (so the first reminder is not immediate)
@@ -423,11 +493,85 @@ async def hydration_loop():
                 session_state["hydration_interval_minutes"] * 60
             )
 
-            if session_state["active"]:
-                await sio.emit("hydration_reminder", {})
-                print("[Hydration] Reminder sent to all clients")
+            if not session_state["active"]:
+                break
+
+            # --- Step 1: Notify all clients ---
+            await sio.emit("hydration_reminder", {})
+            logger.info("[Hydration] Reminder sent -- launching sip detector subprocess")
+
+            # --- Step 2: Launch the sip detector as a subprocess ---
+            # Key details:
+            #   - We use subprocess.Popen (NOT asyncio.create_subprocess_exec)
+            #     because Windows' default event loop does not support async
+            #     subprocess creation (raises NotImplementedError).
+            #   - asyncio.to_thread() runs the blocking .communicate() in a
+            #     background thread so the event loop stays free for timer
+            #     ticks, Socket.IO events, etc.
+            #   - _VENV_PYTHON = the Python inside the venv (has onnxruntime-qnn)
+            #     We do NOT use sys.executable because --reload makes it point
+            #     to the base Python which lacks our packages.
+            #   - "-u" flag = unbuffered output so we see logs immediately
+            #   - cwd = project root, so "yolo11n.onnx" resolves correctly
+            #   - This runs as a SEPARATE PROCESS so QNN/NPU works
+            #     (QNN fails silently inside uvicorn's worker process)
+            project_root = str(Path(__file__).parent.parent)
+            timeout_sec = 300  # 5 minutes max wait
+
+            logger.info(f"[Hydration] Using Python: {_VENV_PYTHON}")
+            logger.info(f"[Hydration] Script: {_SIP_CHECK_SCRIPT}")
+            logger.info(f"[Hydration] CWD: {project_root}")
+
+            try:
+                _sip_process = subprocess.Popen(
+                    [_VENV_PYTHON, "-u", _SIP_CHECK_SCRIPT,
+                     "--hydration", "--timeout", str(timeout_sec)],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    cwd=project_root,
+                )
+            except Exception as spawn_err:
+                logger.error(f"[Hydration] Failed to launch subprocess: {spawn_err}")
+                continue
+
+            logger.info(f"[Hydration] Sip detector started (PID {_sip_process.pid})")
+
+            # Wait for the subprocess in a background thread so the
+            # asyncio event loop stays responsive for other tasks.
+            stdout_bytes, _ = await asyncio.to_thread(_sip_process.communicate)
+
+            # Print the subprocess output for debugging
+            if stdout_bytes:
+                for line in stdout_bytes.decode(errors="replace").strip().splitlines():
+                    logger.info(f"[Sip Detector] {line}")
+
+            exit_code = _sip_process.returncode
+            _sip_process = None
+
+            if not session_state["active"]:
+                break
+
+            # --- Step 3: Update state and notify clients ---
+            if exit_code == 0:
+                # Exit code 0 = sip was detected
+                session_state["sip_count"] += 1
+                count = session_state["sip_count"]
+                logger.info(f"[Hydration] Sip verified by camera! Total: {count}")
+                await sio.emit("sip_recorded", {"sip_count": count})
+            else:
+                # Exit code 1 = timeout or error
+                logger.info("[Hydration] Sip detection timed out or failed")
+                await sio.emit("hydration_timeout", {
+                    "sip_count": session_state["sip_count"],
+                })
+
     except asyncio.CancelledError:
-        print("[Hydration] Background hydration loop cancelled")
+        # Session ended while sip detector was running -- kill it
+        if _sip_process is not None and _sip_process.returncode is None:
+            logger.info("[Hydration] Killing sip detector subprocess")
+            _sip_process.kill()
+            _sip_process = None
+        logger.info("[Hydration] Background hydration loop cancelled")
 
 
 # ===================================================================
@@ -454,19 +598,26 @@ def _start_background_tasks(include_analysis: bool = True):
 
     if include_analysis:
         _background_tasks["analysis"] = loop.create_task(analysis_loop())
-        print("[Tasks] All background tasks started (including analysis)")
+        logger.info("[Tasks] All background tasks started (including analysis)")
     else:
-        print("[Tasks] Timer + hydration tasks started (analysis handled by frontend)")
+        logger.info("[Tasks] Timer + hydration tasks started (analysis handled by frontend)")
 
 
 def _cancel_background_tasks():
-    """Cancel all running background tasks."""
+    """Cancel all running background tasks and stop sip detection."""
+    global _sip_process
+
+    # Kill the sip detector subprocess if it is running
+    if _sip_process is not None and _sip_process.returncode is None:
+        _sip_process.kill()
+        _sip_process = None
+
     for key in _background_tasks:
         task = _background_tasks[key]
         if task is not None and not task.done():
             task.cancel()
         _background_tasks[key] = None
-    print("[Tasks] All background tasks cancelled")
+    logger.info("[Tasks] All background tasks cancelled")
 
 
 async def _stop_session_internal():
@@ -492,7 +643,7 @@ async def _stop_session_internal():
     }
 
     await sio.emit("session_ended", payload)
-    print(f"[Session] Ended. Checks: {payload['total_checks']}, Sips: {payload['sip_count']}")
+    logger.info(f"[Session] Ended. Checks: {payload['total_checks']}, Sips: {payload['sip_count']}")
 
     return payload
 
@@ -514,7 +665,7 @@ async def connect(sid, environ):
     We immediately send them the current session state so their
     UI can render the correct screen (setup vs active vs summary).
     """
-    print(f"[Socket.IO] Client connected: {sid}")
+    logger.info(f"[Socket.IO] Client connected: {sid}")
 
     # Build a snapshot of the current state
     elapsed = 0.0
@@ -542,7 +693,7 @@ async def connect(sid, environ):
 @sio.event
 async def disconnect(sid):
     """A client disconnected. Just log it."""
-    print(f"[Socket.IO] Client disconnected: {sid}")
+    logger.info(f"[Socket.IO] Client disconnected: {sid}")
 
 
 @sio.event
@@ -557,7 +708,7 @@ async def start_session_request(sid, data):
         "hydration_interval_minutes": 20
     }
     """
-    print(f"[Socket.IO] Start session requested by {sid}")
+    logger.info(f"[Socket.IO] Start session requested by {sid}")
 
     # If a session is already running, stop it first
     if session_state["active"]:
@@ -586,18 +737,21 @@ async def start_session_request(sid, data):
 @sio.event
 async def stop_session_request(sid, data):
     """The mobile client wants to stop the current session."""
-    print(f"[Socket.IO] Stop session requested by {sid}")
+    logger.info(f"[Socket.IO] Stop session requested by {sid}")
     await _stop_session_internal()
 
 
 @sio.event
 async def dismiss_hydration_request(sid, data):
-    """The mobile user tapped 'I took a sip'."""
-    session_state["sip_count"] += 1
-    print(f"[Socket.IO] Sip recorded by {sid}. Total: {session_state['sip_count']}")
+    """
+    Previously allowed manual sip dismissal from the phone.
 
-    # Tell ALL clients the updated sip count
-    await sio.emit("sip_recorded", {"sip_count": session_state["sip_count"]})
+    Now that sip detection is camera-based, this event is ignored.
+    The hydration popup can ONLY be closed by taking a sip in front
+    of the desktop webcam.  The backend's sip_detector handles
+    everything and emits 'sip_recorded' when a sip is verified.
+    """
+    logger.info(f"[Socket.IO] Manual dismiss attempt from {sid} -- ignored (camera-only)")
 
 
 @sio.event
@@ -637,7 +791,7 @@ async def http_start_session(config: SessionConfig):
     session_state["analysis_history"] = []
     session_state["sip_count"] = 0
 
-    print(
+    logger.info(
         f"[HTTP] Session started: {config.session_minutes}min, "
         f"screenshots every {config.screenshot_freq_minutes}min, "
         f"hydration every {config.hydration_interval_minutes}min"
@@ -725,23 +879,29 @@ async def http_get_history():
 async def http_clear_history():
     """Delete all saved session history."""
     save_history([])
-    print("[HTTP] Session history cleared.")
+    logger.info("[HTTP] Session history cleared.")
     return {"status": "cleared"}
 
 
 @app.post("/hydration/dismiss")
 async def http_dismiss_hydration():
     """
-    Called when the user dismisses the hydration popup.
-    Also broadcasts via Socket.IO so the mobile stays in sync.
+    Previously allowed manual hydration dismissal from the desktop frontend.
+
+    Now that sip detection is camera-based, this endpoint is a no-op.
+    The hydration popup is only dismissed when the YOLO sip detector
+    verifies the user took a sip.  The backend emits 'sip_recorded'
+    automatically when that happens.
+
+    Kept for backward compatibility so the desktop frontend does not
+    break if it still calls this endpoint.
     """
-    session_state["sip_count"] += 1
-    print(f"[HTTP] Sip recorded! Total: {session_state['sip_count']}")
-
-    # Notify all Socket.IO clients
-    await sio.emit("sip_recorded", {"sip_count": session_state["sip_count"]})
-
-    return {"status": "dismissed", "sip_count": session_state["sip_count"]}
+    logger.info("[HTTP] Manual hydration dismiss attempted -- ignored (camera-only)")
+    return {
+        "status": "ignored",
+        "message": "Sip detection is now camera-based. Take a sip in front of the webcam.",
+        "sip_count": session_state["sip_count"],
+    }
 
 
 # ===================================================================
