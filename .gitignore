@@ -1,0 +1,23 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Model files (too large for git -- download separately)
+*.onnx
+*.pt
+*.data
+model.*
+
+# Log files
+*.log
+_qnn.log
+
+# Runtime data
+backend/session_history.json

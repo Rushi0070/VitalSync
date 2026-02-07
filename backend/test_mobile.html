@@ -1,0 +1,715 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>VitalSync Mobile</title>
+
+    <!-- Socket.IO client library loaded from CDN -->
+    <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+
+    <style>
+        /* ---------------------------------------------------------------
+           Base styles -- dark theme matching the desktop dashboard
+        --------------------------------------------------------------- */
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            background: #0f172a;
+            color: #e2e8f0;
+            padding: 16px;
+            min-height: 100vh;
+        }
+
+        h1 {
+            text-align: center;
+            font-size: 24px;
+            background: linear-gradient(to right, #60a5fa, #a78bfa);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            margin-bottom: 4px;
+        }
+
+        .subtitle {
+            text-align: center;
+            font-size: 11px;
+            color: #64748b;
+            margin-bottom: 16px;
+        }
+
+        /* ---------------------------------------------------------------
+           Connection status bar
+        --------------------------------------------------------------- */
+        #connection-status {
+            text-align: center;
+            padding: 8px;
+            border-radius: 8px;
+            font-size: 13px;
+            font-weight: 600;
+            margin-bottom: 16px;
+        }
+        .status-connected {
+            background: #064e3b;
+            color: #6ee7b7;
+            border: 1px solid #065f46;
+        }
+        .status-disconnected {
+            background: #7f1d1d;
+            color: #fca5a5;
+            border: 1px solid #991b1b;
+        }
+
+        /* ---------------------------------------------------------------
+           Timer display
+        --------------------------------------------------------------- */
+        #timer {
+            text-align: center;
+            font-size: 56px;
+            font-family: "Courier New", monospace;
+            font-weight: bold;
+            color: #ffffff;
+            margin: 20px 0;
+            letter-spacing: 4px;
+        }
+
+        #timer-label {
+            text-align: center;
+            font-size: 12px;
+            color: #64748b;
+            margin-bottom: 20px;
+        }
+
+        /* ---------------------------------------------------------------
+           Progress bar
+        --------------------------------------------------------------- */
+        .progress-bar-outer {
+            width: 100%;
+            height: 6px;
+            background: #1e293b;
+            border-radius: 3px;
+            margin-bottom: 20px;
+            overflow: hidden;
+        }
+        .progress-bar-inner {
+            height: 100%;
+            background: linear-gradient(to right, #3b82f6, #8b5cf6);
+            border-radius: 3px;
+            width: 0%;
+            transition: width 1s linear;
+        }
+
+        /* ---------------------------------------------------------------
+           Stat cards row
+        --------------------------------------------------------------- */
+        .stats-row {
+            display: grid;
+            grid-template-columns: 1fr 1fr 1fr;
+            gap: 8px;
+            margin-bottom: 16px;
+        }
+        .stat-card {
+            background: #1e293b;
+            border-radius: 12px;
+            padding: 12px;
+            text-align: center;
+        }
+        .stat-value {
+            font-size: 22px;
+            font-weight: bold;
+            color: #ffffff;
+        }
+        .stat-label {
+            font-size: 10px;
+            color: #64748b;
+            margin-top: 2px;
+        }
+        .stat-productive { color: #a78bfa; }
+        .stat-checks { color: #60a5fa; }
+        .stat-sips { color: #22d3ee; }
+
+        /* ---------------------------------------------------------------
+           Buttons
+        --------------------------------------------------------------- */
+        .btn-row {
+            display: flex;
+            gap: 8px;
+            margin-bottom: 16px;
+        }
+        button {
+            flex: 1;
+            padding: 14px;
+            border: none;
+            border-radius: 12px;
+            font-size: 15px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: opacity 0.2s;
+        }
+        button:active { opacity: 0.8; }
+
+        .btn-start {
+            background: linear-gradient(to right, #2563eb, #7c3aed);
+            color: white;
+        }
+        .btn-stop {
+            background: #7f1d1d;
+            color: #fca5a5;
+            border: 1px solid #991b1b;
+        }
+        .btn-sip {
+            background: #164e63;
+            color: #67e8f9;
+            border: 1px solid #155e75;
+        }
+
+        /* ---------------------------------------------------------------
+           Latest verdict card
+        --------------------------------------------------------------- */
+        .verdict-card {
+            background: #1e293b;
+            border-radius: 12px;
+            padding: 16px;
+            margin-bottom: 16px;
+        }
+        .verdict-header {
+            font-size: 12px;
+            color: #64748b;
+            margin-bottom: 8px;
+        }
+        .verdict-text {
+            font-size: 20px;
+            font-weight: bold;
+        }
+        .verdict-productive { color: #4ade80; }
+        .verdict-procrastination { color: #f87171; }
+        .verdict-unknown { color: #fbbf24; }
+        .verdict-reason {
+            font-size: 13px;
+            color: #94a3b8;
+            font-style: italic;
+            margin-top: 4px;
+        }
+        .verdict-meta {
+            font-size: 11px;
+            color: #475569;
+            margin-top: 6px;
+        }
+
+        /* ---------------------------------------------------------------
+           Activity log
+        --------------------------------------------------------------- */
+        .log-section {
+            background: #1e293b;
+            border-radius: 12px;
+            padding: 16px;
+            margin-bottom: 16px;
+        }
+        .log-title {
+            font-size: 13px;
+            font-weight: 600;
+            color: #94a3b8;
+            margin-bottom: 10px;
+        }
+        .log-list {
+            max-height: 250px;
+            overflow-y: auto;
+        }
+        .log-entry {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 6px 0;
+            border-bottom: 1px solid #334155;
+            font-size: 12px;
+        }
+        .log-entry:last-child { border-bottom: none; }
+        .log-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            flex-shrink: 0;
+        }
+        .dot-green { background: #4ade80; }
+        .dot-red { background: #f87171; }
+        .dot-yellow { background: #fbbf24; }
+        .log-time {
+            color: #64748b;
+            font-family: monospace;
+            flex-shrink: 0;
+        }
+        .log-reason {
+            color: #94a3b8;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        /* ---------------------------------------------------------------
+           Hydration popup overlay
+        --------------------------------------------------------------- */
+        .hydration-overlay {
+            display: none;
+            position: fixed;
+            inset: 0;
+            background: rgba(0, 0, 0, 0.75);
+            backdrop-filter: blur(4px);
+            z-index: 100;
+            justify-content: center;
+            align-items: center;
+            padding: 24px;
+        }
+        .hydration-overlay.visible {
+            display: flex;
+        }
+        .hydration-card {
+            background: #1e293b;
+            border: 1px solid rgba(34, 211, 238, 0.3);
+            border-radius: 16px;
+            padding: 32px;
+            text-align: center;
+            max-width: 320px;
+            width: 100%;
+        }
+        .hydration-icon {
+            font-size: 48px;
+            margin-bottom: 12px;
+        }
+        .hydration-title {
+            font-size: 22px;
+            font-weight: bold;
+            color: #67e8f9;
+            margin-bottom: 8px;
+        }
+        .hydration-text {
+            font-size: 14px;
+            color: #94a3b8;
+            margin-bottom: 20px;
+        }
+        .btn-hydration-dismiss {
+            width: 100%;
+            padding: 14px;
+            background: #0891b2;
+            color: white;
+            border: none;
+            border-radius: 12px;
+            font-size: 16px;
+            font-weight: 600;
+            cursor: pointer;
+        }
+
+        /* ---------------------------------------------------------------
+           Setup form (shown when no session is active)
+        --------------------------------------------------------------- */
+        .setup-section {
+            background: #1e293b;
+            border-radius: 12px;
+            padding: 16px;
+            margin-bottom: 12px;
+        }
+        .setup-label {
+            font-size: 13px;
+            font-weight: 600;
+            color: #94a3b8;
+            margin-bottom: 8px;
+        }
+        .setup-options {
+            display: flex;
+            gap: 6px;
+            flex-wrap: wrap;
+        }
+        .setup-options button {
+            flex: 1;
+            min-width: 60px;
+            padding: 10px 8px;
+            background: #334155;
+            color: #94a3b8;
+            border-radius: 8px;
+            font-size: 13px;
+        }
+        .setup-options button.selected {
+            background: #2563eb;
+            color: white;
+        }
+
+        /* ---------------------------------------------------------------
+           Phase visibility helpers
+        --------------------------------------------------------------- */
+        .phase-setup, .phase-active { display: none; }
+        body.show-setup .phase-setup { display: block; }
+        body.show-active .phase-active { display: block; }
+    </style>
+</head>
+
+<body class="show-setup">
+
+    <!-- ===============================================================
+         HEADER (always visible)
+    =============================================================== -->
+    <h1>VitalSync</h1>
+    <p class="subtitle">Mobile Remote &amp; Dashboard</p>
+    <div id="connection-status" class="status-disconnected">Connecting...</div>
+
+    <!-- ===============================================================
+         SETUP PHASE -- shown when no session is running
+    =============================================================== -->
+    <div class="phase-setup">
+        <!-- Session Duration -->
+        <div class="setup-section">
+            <div class="setup-label">Session Duration</div>
+            <div class="setup-options" id="duration-options">
+                <button onclick="selectDuration(25)">25 min</button>
+                <button onclick="selectDuration(45)" class="selected">45 min</button>
+                <button onclick="selectDuration(60)">60 min</button>
+                <button onclick="selectDuration(90)">90 min</button>
+            </div>
+        </div>
+
+        <!-- Screenshot Frequency -->
+        <div class="setup-section">
+            <div class="setup-label">Productivity Check Frequency</div>
+            <div class="setup-options" id="freq-options">
+                <button onclick="selectFreq(2)">2 min</button>
+                <button onclick="selectFreq(5)" class="selected">5 min</button>
+                <button onclick="selectFreq(10)">10 min</button>
+            </div>
+        </div>
+
+        <!-- Hydration Interval -->
+        <div class="setup-section">
+            <div class="setup-label">Hydration Reminder</div>
+            <div class="setup-options" id="hydration-options">
+                <button onclick="selectHydration(15)">15 min</button>
+                <button onclick="selectHydration(20)" class="selected">20 min</button>
+                <button onclick="selectHydration(30)">30 min</button>
+            </div>
+        </div>
+
+        <!-- Start Button -->
+        <button class="btn-start" style="width:100%; margin-top:8px;" onclick="startSession()">
+            Start Focus Session
+        </button>
+    </div>
+
+    <!-- ===============================================================
+         ACTIVE PHASE -- shown during a running session
+    =============================================================== -->
+    <div class="phase-active">
+        <!-- Timer -->
+        <div id="timer">--:--</div>
+        <div id="timer-label">remaining</div>
+        <div class="progress-bar-outer">
+            <div class="progress-bar-inner" id="progress-bar"></div>
+        </div>
+
+        <!-- Stats -->
+        <div class="stats-row">
+            <div class="stat-card">
+                <div class="stat-value stat-productive" id="stat-productivity">0%</div>
+                <div class="stat-label">Productivity</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-value stat-checks" id="stat-checks">0</div>
+                <div class="stat-label">Checks</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-value stat-sips" id="stat-sips">0</div>
+                <div class="stat-label">Sips</div>
+            </div>
+        </div>
+
+        <!-- Action Buttons -->
+        <div class="btn-row">
+            <button class="btn-sip" onclick="dismissHydration()">I Took a Sip</button>
+            <button class="btn-stop" onclick="stopSession()">End Session</button>
+        </div>
+
+        <!-- Latest Verdict -->
+        <div class="verdict-card" id="verdict-card" style="display:none;">
+            <div class="verdict-header">Latest Check</div>
+            <div class="verdict-text" id="verdict-text"></div>
+            <div class="verdict-reason" id="verdict-reason"></div>
+            <div class="verdict-meta" id="verdict-meta"></div>
+        </div>
+
+        <!-- Activity Log -->
+        <div class="log-section">
+            <div class="log-title">Activity Log</div>
+            <div class="log-list" id="log-list">
+                <div style="text-align:center; color:#475569; padding:20px; font-size:13px;">
+                    Waiting for first check...
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ===============================================================
+         HYDRATION POPUP OVERLAY
+    =============================================================== -->
+    <div class="hydration-overlay" id="hydration-overlay">
+        <div class="hydration-card">
+            <div class="hydration-icon">&#128167;</div>
+            <div class="hydration-title">Time to Hydrate!</div>
+            <div class="hydration-text">Take a sip of water to stay focused and healthy.</div>
+            <button class="btn-hydration-dismiss" onclick="dismissHydration()">I Took a Sip</button>
+        </div>
+    </div>
+
+    <!-- ===============================================================
+         JAVASCRIPT
+    =============================================================== -->
+    <script>
+    // ------------------------------------------------------------------
+    // Configuration state (mirrors the setup form selections)
+    // ------------------------------------------------------------------
+    let config = {
+        session_minutes: 45,
+        screenshot_freq_minutes: 5,
+        hydration_interval_minutes: 20,
+    };
+
+    // Session tracking
+    let totalSessionSeconds = 0;
+    let analysisHistory = [];
+
+    // ------------------------------------------------------------------
+    // Setup form selection handlers
+    // ------------------------------------------------------------------
+    function selectDuration(mins) {
+        config.session_minutes = mins;
+        updateSetupButtons("duration-options", mins);
+    }
+
+    function selectFreq(mins) {
+        config.screenshot_freq_minutes = mins;
+        updateSetupButtons("freq-options", mins);
+    }
+
+    function selectHydration(mins) {
+        config.hydration_interval_minutes = mins;
+        updateSetupButtons("hydration-options", mins);
+    }
+
+    function updateSetupButtons(containerId, selectedValue) {
+        var container = document.getElementById(containerId);
+        var buttons = container.querySelectorAll("button");
+        for (var i = 0; i < buttons.length; i++) {
+            var btn = buttons[i];
+            // Extract the number from the button text (e.g. "45 min" -> 45)
+            var btnValue = parseInt(btn.textContent);
+            if (btnValue === selectedValue) {
+                btn.classList.add("selected");
+            } else {
+                btn.classList.remove("selected");
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Phase switching (setup vs active)
+    // ------------------------------------------------------------------
+    function showPhase(phase) {
+        document.body.classList.remove("show-setup", "show-active");
+        document.body.classList.add("show-" + phase);
+    }
+
+    // ------------------------------------------------------------------
+    // Connect to the desktop PC via Socket.IO
+    // ------------------------------------------------------------------
+    // We connect to the same host that served this page.  That way it
+    // works regardless of whether you opened it via the PC's IP or
+    // via localhost.
+    // ------------------------------------------------------------------
+    var socket = io(window.location.origin);
+
+    socket.on("connect", function() {
+        var el = document.getElementById("connection-status");
+        el.textContent = "Connected to desktop";
+        el.className = "status-connected";
+    });
+
+    socket.on("disconnect", function() {
+        var el = document.getElementById("connection-status");
+        el.textContent = "Disconnected -- trying to reconnect...";
+        el.className = "status-disconnected";
+    });
+
+    // ------------------------------------------------------------------
+    // Receive the initial session state on connect
+    // ------------------------------------------------------------------
+    socket.on("session_state", function(state) {
+        if (state.active) {
+            totalSessionSeconds = state.session_minutes * 60;
+            analysisHistory = state.analysis_history || [];
+            showPhase("active");
+            updateStats();
+            renderLog();
+            updateTimer(state.seconds_left);
+        } else {
+            showPhase("setup");
+        }
+    });
+
+    // ------------------------------------------------------------------
+    // Session started (could be from this phone OR the desktop)
+    // ------------------------------------------------------------------
+    socket.on("session_started", function(data) {
+        totalSessionSeconds = data.session_minutes * 60;
+        analysisHistory = [];
+        showPhase("active");
+        updateStats();
+        renderLog();
+
+        document.getElementById("verdict-card").style.display = "none";
+        document.getElementById("timer").textContent = formatTime(totalSessionSeconds);
+        document.getElementById("progress-bar").style.width = "0%";
+    });
+
+    // ------------------------------------------------------------------
+    // Timer tick -- update the countdown every second
+    // ------------------------------------------------------------------
+    socket.on("timer_tick", function(data) {
+        updateTimer(data.seconds_left);
+    });
+
+    function updateTimer(secondsLeft) {
+        document.getElementById("timer").textContent = formatTime(secondsLeft);
+
+        var progress = 0;
+        if (totalSessionSeconds > 0) {
+            progress = Math.round(((totalSessionSeconds - secondsLeft) / totalSessionSeconds) * 100);
+        }
+        document.getElementById("progress-bar").style.width = progress + "%";
+        document.getElementById("timer-label").textContent = progress + "% complete";
+    }
+
+    // ------------------------------------------------------------------
+    // Analysis events
+    // ------------------------------------------------------------------
+    socket.on("analyzing", function() {
+        // Could show a spinner here if desired
+    });
+
+    socket.on("verdict_update", function(result) {
+        // Add to our local history
+        analysisHistory.unshift(result);
+        updateStats();
+        renderLog();
+
+        // Update the latest verdict card
+        var card = document.getElementById("verdict-card");
+        card.style.display = "block";
+
+        var textEl = document.getElementById("verdict-text");
+        textEl.textContent = result.verdict;
+        textEl.className = "verdict-text verdict-" + result.verdict.toLowerCase();
+
+        document.getElementById("verdict-reason").textContent = '"' + result.reason + '"';
+        document.getElementById("verdict-meta").textContent =
+            "at " + result.timestamp + " -- " + result.processing_time + "s inference";
+    });
+
+    // ------------------------------------------------------------------
+    // Hydration reminder
+    // ------------------------------------------------------------------
+    socket.on("hydration_reminder", function() {
+        document.getElementById("hydration-overlay").classList.add("visible");
+    });
+
+    socket.on("sip_recorded", function(data) {
+        document.getElementById("stat-sips").textContent = data.sip_count;
+        document.getElementById("hydration-overlay").classList.remove("visible");
+    });
+
+    // ------------------------------------------------------------------
+    // Session ended
+    // ------------------------------------------------------------------
+    socket.on("session_ended", function(data) {
+        showPhase("setup");
+        document.getElementById("hydration-overlay").classList.remove("visible");
+
+        if (data.summary) {
+            alert(
+                "Session Complete!\n\n" +
+                "Productivity: " + data.summary.productivity_percent + "%\n" +
+                "Checks: " + data.total_checks + "\n" +
+                "Sips: " + data.sip_count
+            );
+        }
+    });
+
+    // ------------------------------------------------------------------
+    // Send commands to the desktop
+    // ------------------------------------------------------------------
+    function startSession() {
+        socket.emit("start_session_request", config);
+    }
+
+    function stopSession() {
+        socket.emit("stop_session_request", {});
+    }
+
+    function dismissHydration() {
+        socket.emit("dismiss_hydration_request", {});
+        document.getElementById("hydration-overlay").classList.remove("visible");
+    }
+
+    // ------------------------------------------------------------------
+    // Helper: format seconds as MM:SS
+    // ------------------------------------------------------------------
+    function formatTime(totalSeconds) {
+        var mins = Math.floor(totalSeconds / 60);
+        var secs = totalSeconds % 60;
+        return String(mins).padStart(2, "0") + ":" + String(secs).padStart(2, "0");
+    }
+
+    // ------------------------------------------------------------------
+    // Helper: update the three stat cards
+    // ------------------------------------------------------------------
+    function updateStats() {
+        var total = analysisHistory.length;
+        var productive = 0;
+        for (var i = 0; i < total; i++) {
+            if (analysisHistory[i].verdict === "PRODUCTIVE") {
+                productive++;
+            }
+        }
+        var percent = total > 0 ? Math.round((productive / total) * 100) : 0;
+
+        document.getElementById("stat-productivity").textContent = percent + "%";
+        document.getElementById("stat-checks").textContent = total;
+    }
+
+    // ------------------------------------------------------------------
+    // Helper: render the activity log
+    // ------------------------------------------------------------------
+    function renderLog() {
+        var listEl = document.getElementById("log-list");
+
+        if (analysisHistory.length === 0) {
+            listEl.innerHTML =
+                '<div style="text-align:center; color:#475569; padding:20px; font-size:13px;">' +
+                "Waiting for first check..." +
+                "</div>";
+            return;
+        }
+
+        var html = "";
+        for (var i = 0; i < analysisHistory.length; i++) {
+            var entry = analysisHistory[i];
+            var dotClass = "dot-yellow";
+            if (entry.verdict === "PRODUCTIVE") dotClass = "dot-green";
+            else if (entry.verdict === "PROCRASTINATION") dotClass = "dot-red";
+
+            html +=
+                '<div class="log-entry">' +
+                '<div class="log-dot ' + dotClass + '"></div>' +
+                '<span class="log-time">' + entry.timestamp + "</span>" +
+                '<span class="log-reason">' + entry.reason + "</span>" +
+                "</div>";
+        }
+        listEl.innerHTML = html;
+    }
+    </script>
+</body>
+</html>
