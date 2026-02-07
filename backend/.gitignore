@@ -1,0 +1,21 @@
+# Dependencies
+node_modules/
+package-lock.json
+
+# Android Build Junk (The 1GB+ stuff)
+android/build/
+android/app/build/
+android/.gradle/
+android/app/.cxx/
+
+# Generated Files
+android/app/src/main/assets/index.android.bundle
+
+# IDEs
+.idea/
+.vscode/
+
+# Python Cache
+__pycache__/
+*.pyc
+venv/
